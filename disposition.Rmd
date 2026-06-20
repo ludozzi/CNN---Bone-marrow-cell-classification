@@ -1,0 +1,54 @@
+---
+title: "Project Disposition: PROJECT-TITLE"
+subtitle: "Big Data Analytics, Group Examination: Team 5"
+author:
+- Vincent Ackermann (Student ID)
+- Eren Celik (Student ID)
+- Mike Nilges (Student ID)
+- Ludovico Sbarra (22-607-766)
+
+output: pdf_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+```{r}
+install.packages("usethis")
+usethis::edit_r_environ()
+
+```
+
+
+```{r libraries, message=FALSE}
+install.packages("tidyverse")
+install.packages("knitr")
+install.packages("rmarkdown")
+install.packages("pandoc")
+library(tidyverse)
+library(knitr)
+library(rmarkdown)
+library(pandoc)
+```
+
+
+# Research Question(s)
+
+This project aims at creating an algorithm that identifies cancer cells in the bone marrow. The goal of this project is
+ to understand whether machine learning techniques can accureately identify cancerous cells in the bone marrow using a big dataset.
+
+# Methods/Empirical Strategy
+
+<!-- How do you plan to analyze the data? Which type of statistical method (regression analysis, machine learning algorithm, etc.) do you plan to apply? -->
+
+# Data Source(s)
+
+<!-- What is the main data source/data set you will be working with? How big will the main data set be (in GB)? -->
+
+```{r}
+help(rmarkdown, package = "rmarkdown")
+rmarkdown::pandoc_version()
+
+rmarkdown::render("disposition.Rmd")
+```

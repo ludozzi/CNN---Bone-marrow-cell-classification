@@ -1,0 +1,401 @@
+---
+title: "Cell Identification in Bone Marrow Using Deep Learning"
+author: "Vincent Ackermann, Eren Celik, Mike Nilges, Ludovico Sbarra"
+date: "15 December 2025"
+output: ioslides_presentation
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = FALSE)
+```
+
+<style>
+slides > slide {
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+
+slides > slide > hgroup + article {
+  margin-top: 15px;
+}
+
+slides > slide article {
+  font-size: 18px;
+}
+
+slides > slide h3 {
+  font-size: 24px;
+  margin-top: 10px;
+  margin-bottom: 8px;
+}
+</style>
+
+## Cell Identification in Bone Marrow Using Deep Learning
+
+**Course / Exam**  
+Big Data Analytics – Group Examination
+
+**Team**  
+- Vincent Ackermann (18-605-162)  
+- Eren Celik (20-608-030)  
+- Mike Nilges (19-606-169)  
+- Ludovico Sbarra (22-607-766)  
+
+**Date**  
+15 December 2025
+
+
+## Bone marrow and hematologic diseases
+
+- **Bone marrow**: soft, spongy tissue in bones containing stem cells that can differentiate into all blood cell types.
+- Hematopoietic stem cell abnormalities can lead to leukemia, lymphoma, and rare genetic blood disorders.
+
+### Current diagnostic practice
+
+Main method: manual morphological examination of bone marrow cell smears, which is a microscopic view of blood-forming cells from the bone marrow.
+
+**Challenges:**
+
+- Subjective and dependent on individual pathologists.
+- Time-consuming and costly.
+- Limited capacity in under-resourced regions.
+
+### Motivation
+
+Need for more consistent and efficient diagnoses.
+
+
+## Bone marrow smear sample
+
+<div style="text-align: center;">
+<img src="figures/inspection-1.png" style="width: 80%; max-width: 600px;">
+</div>
+
+
+## Research question
+
+How accurately can deep learning–based image classification models identify bone marrow cell types associated with hematologic diseases?
+
+### Core objectives
+
+- Evaluate CNN-based image classification models on a large, expert-annotated bone marrow dataset.
+- Compare different preprocessing and modeling strategies under realistic hardware constraints.
+- Analyze trade-offs between:
+  - Image resolution and color depth.
+  - Model complexity and training time.
+  - Accuracy and computational resources.
+
+### Intended impact
+
+- Reduce manual smear readings without missing clinically relevant information.
+- Improve diagnostic consistency and speed, especially where expert resources are scarce.
+
+## Data source
+
+- Public dataset from Matek et al. (2021).
+- $171,374$ de-identified, expert-annotated cell images from $945$ patients with hematologic diseases.
+
+### Image properties
+
+- Each image: $250\times250\times3$ patch extracted from high-resolution slides.
+- Dataset contains true cell images plus artefacts.
+
+### Label information
+
+Two CSV files:
+
+- Abbreviation–meaning mapping (cell type codes → full names).
+- Ground-truth labels for each image.
+
+### Class structure
+
+- $21$ classes with strong class imbalance, plus artefacts.
+- Labels one-hot encoded, resulting in a final dataframe with $171,374$ rows and $25$ columns.
+
+
+## Parsing metadata
+
+**Abbreviation;Meaning** column split into:
+
+- abbreviation
+- full_name
+
+### File system handling
+
+- All directories under dataset root listed.
+- Filter to leaf directories only to avoid flattening the whole structure.
+- Constructed dataframe:
+  - img: image file name.
+  - dir_img: full path to image file.
+  - abbreviation: cell class code extracted from filename (e.g., PMO_09001.jpg → PMO).
+
+### One-hot encoding of classes
+
+- fastDummies::dummy_cols used to create class indicator columns.
+- Row-wise sums checked to ensure exactly one class per image.
+- Final dataset:
+  - $171,374$ observations.
+  - $25$ columns (file info + $21$ dummy variables + checks).
+
+### Memory management
+
+- Unnecessary objects removed from the R environment.
+- Final dataset saved as dataset.csv in main dataset folder.
+
+
+## Dimension requirements
+
+- Aim: maintain all images at $250\times250$ pixels.
+- Concern: rescaling entire dataset could exceed $16$ Gb RAM.
+- Question: check dimensions first or blindly resize all images?
+
+### Two custom functions
+
+**compare_img_dim()**
+
+- Reads image dimensions using jpeg::readJPEG or readbitmap::read.bitmap.
+- Returns list of images that do not match desired height/width.
+
+**resize_imgs()**
+
+- Uses EBImage::readImage to read images.
+- Resizes each image to a specified height and width.
+
+### Performance comparison
+
+- microbenchmark used on $1,000$ images to compare:
+  - Dimension-check-then-resize vs. always-resize.
+  - readJPEG vs. read.bitmap.
+- Result: dimension check with readJPEG is significantly faster than blanket resizing.
+
+### Final check
+
+- All images verified to satisfy the $250\times250$ dimension criterion.
+- No dimension-based filtering needed; analysis can proceed.
+
+
+## Microbenchmark timings
+
+<div style="text-align: center;">
+<img src="figures/inspection-2.png" style="width: 90%; max-width: 700px;">
+</div>
+
+
+## Overall modeling approach
+
+Use Convolutional Neural Networks (CNNs) for multi-class cell classification.
+
+### Two main data strategies
+
+**Reduced-resolution, grayscale images**
+
+- Downscale $250\times250\times3$ to $64\times64\times1$.
+- Entire dataset can be loaded as a 4D tensor in memory.
+
+**Original-resolution color images**
+
+- Use $250\times250\times3$ images.
+- Work on a subsample and use streaming pipelines to respect memory limits.
+
+### Models evaluated
+
+- Model 1: baseline CNN on $64\times64$ grayscale images.
+- Model 2: enhanced CNN on $64\times64$ grayscale images (stride, padding, class weights, more epochs).
+- Model 3: CNN on $250\times250\times3$ stock images (subsample + streaming).
+
+
+## Model 1: Baseline 64 x 64 Greyscale CNN
+
+### Input and preprocessing
+
+Original $250\times250\times3$ images converted to:
+
+- $64\times64$ resolution.
+- Greyscale (single channel).
+- Final input shape: $64\times64\times1$.
+
+### Architecture
+
+$3$ repeated blocks:
+
+- Convolution layer (feature extraction).
+- Batch normalization layer (stabilization).
+- Max-pooling layer (spatial down-sampling).
+
+After convolution blocks:
+
+- Flatten layer.
+- Dropout ($0.5$) → Dense (ReLU) → Dropout ($0.5$).
+- Output dense layer with softmax activation (multi-class classification).
+
+### Complexity & performance
+
+- Number of parameters: $1,278,869$.
+- Accuracy: $65.46\%$.
+- Training dynamics:
+  - Clear signs of overfitting.
+  - Validation accuracy about $2$ percentage points higher than training accuracy.
+  - Increasing epochs did not improve performance meaningfully.
+
+## Model 1: Results (Figure)
+
+<div style="text-align: center;">
+<img src="../presentation/figures/Model 1.png" style="width: 90%; max-width: 700px;">
+</div>
+
+## Model 2: Enhanced 64 × 64 CNN with Class Weights 
+
+
+### Architectural enhancements
+
+Convolution layers with:
+
+- Stride = $1$ (filter moves one pixel per step).
+- padding = "same" to preserve spatial dimensions of feature maps.
+- Additional 4th convolution–batchnorm–pooling block with more filters to learn more complex patterns.
+
+### Hyperparameter tuning
+
+- Epochs increased: $10$ → $30$.
+- Learning rate increased: $0.001$ → $0.01$.
+- Dropout rate reduced: $0.5$ → $0.4$ (less aggressive regularization).
+
+### Class imbalance handling
+
+Applied inverse-frequency class weights:
+
+- Weight of class k = (total samples) / (number of classes × samples in class k).
+
+### Results
+
+- Parameters: $1,443,989$.
+- Final training accuracy: $84.67\%$.
+- Validation accuracy: $71.91\%$.
+- Loss function minimized to $1.06$.
+- Pattern: slight (reasonable) underfitting; best overall trade-off between accuracy and robustness.
+
+## Model 2: Results (Figure)
+
+<div style="text-align: center;">
+<img src="../presentation/figures/Model 2.png" style="width: 90%; max-width: 700px;">
+</div>
+
+## Model 3: 250 × 250 × 3 Stock Images with Streaming
+
+### Data and sampling
+
+- Images used in original format: $250\times250\times3$.
+- Subsample of $50,000$ images due to runtime and memory constraints.
+- Split: $60\%$ training, $20\%$ validation, $20\%$ test
+  - $30,000$ train, $10,000$ validation, $10,000$ test.
+
+### Architecture and pipeline
+
+Similar to Model $2$, but with $4$ convolution blocks tailored to higher resolution.
+
+Used keras3 / TensorFlow streaming:
+
+- image_data_generator() / tf.data pipelines to generate mini-batches.
+- Tensors kept on disk, batches loaded into RAM only when needed.
+
+### Computational characteristics
+
+- Parameters: $1,381,217$ (similar order of magnitude as Models $1$ and $2$).
+- Validation accuracy: $66.24\%$.
+- Loss: $1.06$.
+- Runtime:
+  - Single epoch consistently > $8$ minutes, despite only $50,000$ images.
+
+### Interpretation
+
+- Slight evidence of underfitting (low epochs, heavy data).
+- Lower accuracy and much higher runtime than Model 2: not justified as the preferred model.
+
+## Model 3: Results (Figure)
+
+<div style="text-align: center;">
+<img src="../presentation/figures/Model 3.png" style="width: 90%; max-width: 700px;">
+</div>
+
+## Big Data Tools, Storage & Optimisation
+
+### Big data characteristics
+
+- Volume: $171,374$ images; full-resolution tensors would exhaust memory.
+- Variety: $21$ imbalanced classes, medical imaging context.
+
+### Tool choices
+
+- EBImage: image loading, grayscale conversion, resizing; vectorized compiled code.
+- keras3 / tensorflow / tfdatasets: CNN training, batch normalization, optimization, streaming data pipelines.
+- fastDummies: efficient one-hot encoding of class labels.
+- microbenchmark: empirical profiling of preprocessing options.
+- here: robust and portable path handling.
+
+### Storage strategy
+
+- Original images stay in the file system (unstructured data).
+- File paths and labels stored in CSV (dataset.csv).
+- Preprocessed images and labels cached in .rds format for reuse.
+
+### Code optimization
+
+- One-time preprocessing with caching to avoid repeated heavy operations.
+- Memory-aware tensor construction using abind() to stack images in one step.
+- Streaming pipelines (tf.data) for high-resolution subsample; memory determined by batch size.
+- Benchmark-driven decisions (e.g., readJPEG vs read.bitmap, selective vs blanket resizing).
+
+## Results, Limitations & Conclusions
+
+### Comparative summary of models
+
+**Model 1** ($64\times64$ grey, baseline)
+
+- $1,278,869$ parameters, accuracy $64.62\%$, overfitting.
+
+**Model 2** ($64\times64$, enhanced)
+
+- 1,443,989 parameters, training accuracy 84.67%, validation accuracy 71.36%, loss 1.125.
+- Best trade-off; mild underfitting but strong and more reliable performance.
+
+**Model 3** ($250\times250\times3$, subsample)
+
+- $1,381,217$ parameters, validation accuracy $62.1\%$, loss $1.234$, > $8$ min/epoch.
+- Computationally expensive and less accurate.
+
+### Main conclusions
+
+- Deep learning–based image classification can support bone marrow cytomorphology on large, real-world datasets.
+- Reducing per-image complexity ($64\times64$ greyscale) plus appropriate class weighting and tuning yields the best performance.
+- Streaming pipelines are necessary for large or high-resolution datasets but must be balanced against runtime.
+
+### Limitations & outlook
+
+- Accuracy still leaves room for improvement, especially for minority classes.
+- Model $3$'s performance is constrained by limited epochs due to runtime.
+- The implemented pipeline is scalable to larger datasets, deeper CNNs, or cloud/GPU deployments, and could be extended with transfer learning or more advanced architectures in future work.
+
+
+## References
+
+[1] Briggs, C., Longair, I., Slavik, M., Thwaite, K., Mills, R., Thavaraja, V., Foster, A., Romanin, D., & Machin, S. J. (2009). Can automated blood film analysis replace the manual differential? An evaluation of the CellaVision DM96 automated image analysis system. *International Journal of Laboratory Hematology*, 31(1), 48–60. https://doi.org/10.1111/j.1751-553x.2007.01002.x
+
+[2] Ferlay, J., Ervik, M., Lam, F., Laversanne, M., Colombet, M., Merly, L., Piñeros, M., Znaor, A., Soerjomataram, I., Bray, F., & International Agency for Research on Cancer. (2024). Global Cancer Observatory: Cancer Today. Global Cancer Observatory; International Agency for Research on Cancer. Retrieved November 13, 2025, from https://gco.iarc.who.int/media/globocan/factsheets/cancers/36-leukaemia-fact-sheet.pdf
+
+[3] Matek, C., Krappe, S., Münzenmayer, C., Haferlach, T., & Marr, C. (2021a). An Expert-Annotated Dataset of Bone Marrow Cytology in Hematologic Malignancies [Dataset]. In The Cancer Imaging Archive. https://doi.org/10.7937/tcia.axh3-t579
+
+[4] Matek, C., Krappe, S., Münzenmayer, C., Haferlach, T., & Marr, C. (2021b). Highly accurate differentiation of bone marrow cell morphologies using deep neural networks on a large image data set. *Blood*, 138(20), 1917–1927. https://doi.org/10.1182/blood.2020010568
+
+[5] Merriam-Webster. (n.d.). Cytomorphology. In Merriam-Webster Dictionary. Retrieved November 13, 2025, from https://www.merriam-webster.com/medical/cytomorphology
+
+[6] Milvus. (n.d.). What is the role of scaling in image data augmentation? Retrieved November 27, 2025, from https://milvus.io/ai-quick-reference/what-is-the-role-of-scaling-in-image-data-augmentation
+
+[7] National Cancer Institute. (n.d.-a). NCI Dictionary of Cancer Terms. Cancer.gov. Retrieved November 13, 2025, from https://www.cancer.gov/publications/dictionaries/cancer-terms/def/bone-marrow
+
+[8] National Cancer Institute. (n.d.-b). NCI Dictionary of Cancer Terms: Hematopoietic stem cell. Cancer.gov. Retrieved November 13, 2025, from https://www.cancer.gov/publications/dictionaries/cancer-terms/def/hematopoietic-stem-cell
+
+[9] National Institute of Diabetes and Digestive and Kidney Diseases. (n.d.). Hematologic Diseases - Research - NIDDK. https://www.niddk.nih.gov/about-niddk/research-areas/hematologic-diseases
+
+
+
+

@@ -1,0 +1,640 @@
+---
+title: |
+  \vspace{5cm}
+  \huge Research Report: Cell Identification in Bone Marrow <br>
+
+subtitle: |
+  \LARGE Big Data Analytics, Group Examination: Team 5 <br>
+  \vspace{3cm}
+
+author: |
+  Vincent Ackermann (18-605-162)\
+  \
+  Eren Celik (20-608-030)\
+  \
+  Mike Nilges (19-606-169)\
+  \
+  Ludovico Sbarra (22-607-766)
+  \
+  \vspace{3cm}
+
+date: "`r format(Sys.time(), '%e %B, %Y')`"
+
+output:
+  pdf_document:
+    number_sections: true
+    fig_caption: true
+
+linestretch: 1.25
+
+header-includes:
+  - \usepackage{tocloft}
+  - \usepackage{titletoc}
+  - \usepackage{float}
+  - \usepackage{setspace}
+  - \floatplacement{figure}{H}
+  - \titlecontents{section}[0pt]{\normalfont\large}{\thecontentslabel}{\hspace*{1em}}{\titlerule*[0.2pc]{.}\contentspage}
+  - \renewcommand{\cftsecleader}{\cftdotfill{\cftdotsep}}
+  - \usepackage{etoolbox}
+  - \makeatletter
+  - \patchcmd{\maketitle}{\thispagestyle{plain}}{\thispagestyle{empty}}{}{}
+  - \makeatother
+  - \usepackage{afterpage}
+  - \afterpage{\setcounter{page}{1}}
+---
+
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+knitr::opts_knit$set(root.dir = normalizePath(".."))
+```
+
+# Introduction
+
+## Research Question
+
+The most common method for the pathological diagnosis of hematological diseases is the morphological 
+examination of bone marrow cell smears (Peng et al., 2023, pp. 16971). Bone marrow is a soft,
+spongy tissue found in the center of most bones, and contains stem cells, which can differentiate
+into any type of cell (National Cancer Institute [NCI], 2025a). Abnormalities in hematopoietic stem cells,
+which give rise to all blood cell types (NCI, 2025b), can lead to hematological diseases,
+including both blood cell cancers such as leukemia and lymphoma, as well as rare genetic disorders
+(National Institute of Diabetes and Digestive and Kidney Diseases, 2025, para. 1).
+Because these examinations are performed manually, diagnoses are subjective and can vary between doctors,
+and identifying distinct morphological cell characteristics is both time-consuming and costly 
+(Peng et al., 2023, p. 16972). The time and expertise required for successful assessments also
+imply that underdeveloped regions in the world do not have enough capacity to perform them correctly.
+
+The current development of image classification algorithms, coupled with the $2021$ release of a
+large expert-annotated dataset bone marrow smear cells by Matek et al. (2021a),
+provides an opportunity to overcome current limitations and reduce the number of films
+analyzed without missing important diagnostic information (Briggs et al., 2007, p. 49).
+Hence, the goal of this paper is to evaluate how accurately deep learning-based image classification
+models can identify bone marrow cell types associated with patients who have hematologic diseases.
+By applying effective automatic methods to the diagnosis of bone marrow cell morphology,
+both consistency and efficiency in diagnoses can be improved: patients without blood system diseases
+can be identified more quickly, and the share of manual smear readings can be reduced. Moreover,
+regions with limited economic and human resources will be able adopt these tools, potentially decreasing
+the rates of inaccurate diagnoses (Peng et al., 2023, p. 16972). 
+
+## Data Source and Description
+
+The dataset used in this analysis is a publicly available collection of $171,374$ de-identified,
+expert-annotated images of cells originating from bone marrow smears of $945$ patients diagnosed with hematological diseases,
+published by Matek et al. (2021a). The distribution of the diagnosis reflects the sample
+entry of a large laboratory specialized in leukemia diagnostics.The datasets also include two CSV files, one containing abbreviations and the other providing the
+ground-truth labels for the images. 
+
+## Summary of Methods and Results
+
+For the analysis, we developed two Convolutional Neural Networks (CNNs) architectures and used three different models.
+The first two models were trained with processed images, while the third model was trained using stock images. All models followed a sequential architecture, i.e., each model consisted of repeated blocks, each
+containing a convolutional layer, a batch-normalisation layer, and a max-pooling layer.
+The results were different due to the hyperparameters used, the number of convolutional blocks, and the handling of class imbalance. The first basic pipeline achieved a test accuracy of $65.46\%$, with clear signs of overfitting.
+The second model achieved an accuracy of $71.91\%$, showing slight underfitting, whereas the third and final model achieved an accuracy of $66.24\%$.
+
+\newpage
+
+# Data Cleaning and Preparation
+
+To explore the dataset and understand the folder names, the string 
+entries under the `Abbreviation;Meaning` column in `abbreviations.csv` are split using the delimiter “;”. The resulting columns
+are then renamed to `abbreviation` and `full_name`.
+
+```{r load_packages, echo=FALSE, message=FALSE, warning=FALSE}
+library(keras3)
+library(tensorflow)
+py_require("tensorflow")
+library(tfdatasets)
+library(EBImage)
+library(BiocManager)
+library(stringr)
+library(tidyverse)
+library(fastDummies)
+library(jpeg)
+library(microbenchmark)
+library(readbitmap)
+```
+
+```{r, echo=TRUE, eval=FALSE, message=FALSE, warning=FALSE}
+# Import the CSV file containing the cell abbreviations
+abb <- read.csv("archive/abbreviations.csv")
+
+print(getwd())
+
+# Convert the CSV data into a dataframe
+abb <- data.frame(abb)
+
+# Split the values in the "Abbreviation.Meaning" column at ";" and store the results 
+# in the "abbreviation" and "full_name" columns, respectively
+abb[c("abbreviation", "full_name")] <- str_split_fixed(abb$Abbreviation.Meaning,
+                                                       ";", n = 2)
+abb <- abb[c("abbreviation", "full_name")]
+```
+
+From this output, one can see that the dataset includes not only cell images,
+but also artefacts. Due to the dataset size, extracting all images into a single folder is clearly inefficient.
+A more effective approach is to generate a list of all directory paths under the dataset root and then filter
+this list to retain only the leaf directories. These directories are subsequently used to retrieve the image file
+names and their full paths, ensuring access to all images without requiring their extraction into a flat structure.
+A new dataframe named `data` is created and contains two columns: `img` (storing the file names) and `dir_img`
+(storing the full paths). The string elements in `img` are split on the pattern “_” to separate the image abbreviation
+from the rest of the file name. This generates two new columns, `abbreviation` and `rest`.
+The dataframe is then filtered to retain only the columns `abbreviation`, `img`, and `dir_img`.
+
+```{r, echo=TRUE, eval=FALSE, message=FALSE, warning=FALSE}
+# Generate a list of names of all leaf folders
+dir_list <- list.dirs(getwd())
+leafdir_list <- dir_list[sapply(dir_list,
+                                function(x) length(list.dirs(x, recursive = FALSE)) == 0)]
+
+# Collect all image file paths from leaf directories
+all_files <- unlist(
+  lapply(
+    leafdir_list,
+    function(x) list.files(x, pattern = "\\.(jpg|jpeg)$", full.names = TRUE)
+  )
+)
+
+# Create dataframe
+data <- data.frame(
+  img = basename(all_files),
+  dir_img = all_files,
+  stringsAsFactors = FALSE
+)
+
+# Split all file names on "_" to separate the cell class from the picture number.
+# Example: "PMO_09001.jpg" -> "PMO" and "09001.jpg".
+data[c("abbreviation", "rest")] <- str_split_fixed(data$img, "_", n = 2)
+
+# Rearrange columns and exclude "rest", keeping only the cell class,
+# file name, and directory columns
+data <- data[c("abbreviation", "img", "dir_img")]
+```
+
+The object `abbreviation` is one-hot encoded using `fastDummies::dummy_col` to obtain the ground-truth
+class indicators for each image. A row-wise sum is computed to verify the correctness of this step,
+confirming that all rows sum to one. The final dataframe contains $171,374$ observations and $25$ columns.
+To reduce memory usage, all objects except the dataframe itself are removed from the environment.
+The final dataset is saved as `dataset.csv` in the main dataset folder.
+
+```{r, echo=TRUE, eval=FALSE, message=FALSE, warning=FALSE}
+# One-hot encode "abbreviation" 
+data <- dummy_cols(data,
+                   select_columns = "abbreviation",
+                   omit_colname_prefix = TRUE)
+
+# Check that the column wise sum for dummy variables always gives one
+data <- data |>
+  mutate(sum_of_rows = rowSums(across(4:last_col())))
+
+print(paste("All rows sum up to 1:", all(data$sum_of_rows == 1)))
+
+# Check the number of rows (observations) and number of columns
+cat("Nr. of obs. = ", nrow(data), "\nNr. of cols. = ", ncol(data))
+
+# Remove all variables except the dataframe used for the analysis
+rm(list = setdiff(ls(), c("data")))
+
+# Save the dataframe to a CSV file
+write.csv(data, "dataset.csv", row.names = FALSE)
+```
+
+Rescaling images to the same dimension is important. This helps the machine learning model to learn features that remain
+consistent across different image sizes, resulting in improved robustness. However, improper scaling can lead to loss of
+important information or the introduction of noise (Milvus, 2025, paras. 1–2). At first glance, the images appear to have an
+original dimension of $250\times250\times3$. The goal is to maintain a height and width of $250$ throughout the analysis. Given the dataset size,
+it is unclear whether all images conform to these dimensions. Moreover, rescaling the entire dataset can quickly exceed the $16$ Gb RAM limit,
+making it necessary to carefully consider the rescaling strategy. For instance, one could evaluate whether it is more efficient to filter out
+images that do not meet the required dimensions. A key assumption in this procedure is that images failing to meet the dimension criteria constitute
+only a small fraction of the dataset. To serve this purpose, two functions are created: the first uses either the `jpeg` or
+`read.bitmap` packages and reads the dimensions of all the images (i.e., width, height, channels) and resizes them if they do
+not match the desired dimension, while the second one directly resizes the images to the desired dimension.
+To perform a comparison, we have used the `microbenchmark` package to measure the execution time of both functions, and the results
+show that checking and eventually resizing the images with `readJPEG` is significantly faster than resizing all images 
+indiscriminately.
+
+```{r, echo=TRUE, eval=FALSE, message=FALSE, warning=FALSE}
+# Create two functions:
+# 1. Check image dimensions using the "readJPEG" or "readbitmap" package
+# 2. Directly resize images to 250x250
+#
+# The goal is to determine which approach is faster.
+# We aim to keep all images at 250x250, so we want to see whether it's more efficient
+# to filter out images with incorrect dimensions (either using readJPEG or readbitmap)
+# or simply resize all images. Measure performance using microbenchmark.
+
+compare_img_dim <- function(dir_file_names, height, width,
+                            use_readJPEG = FALSE, use_read.bitmap = FALSE){
+  # ----------
+  # Compare image dimensions using functions jpeg::readJPEG or readbitmap::read.bitmap.
+  # This function reads each image file and computes its dimensions 
+  # (height, width, and number of channels). If an image does not match 
+  # the user-specified height or width, its file path is returned in a list.
+  # ----------
+  # Parameters
+  # ----------
+  # dir_file_names: TYPE: character vector
+  #     DESCRIPTION: Vector of file paths pointing to the images.
+  # height:         TYPE: numeric
+  #     DESCRIPTION: Desired height for the resized images.
+  # width:          TYPE: numeric
+  #     DESCRIPTION: Desired width for the resized images.
+  # use_readJPEG:   TYPE: logical
+  #     DESCRIPTION: If TRUE, use the readJPEG package to compute dimensions.
+  #                  Default is FALSE.
+  # use_read.bitmap: TYPE: logical
+  #     DESCRIPTION: If TRUE, use the readbitmap package to compute dimensions.
+  #                  Default is FALSE.
+  # ----------
+  # Returns
+  # ----------
+  # img_to_resize:  TYPE: list
+  #     DESCRIPTION: List containing the file paths of images that need resizing.
+  # ----------
+  
+  # Data frame to store image file paths along with their height,
+  # width, and number of channels
+  img_to_resize <- vector("list", 0)
+  
+  # Compute image dimensions using the readJPEG package and
+  # save only those with height or width different the ones preferred by the user
+  if (use_readJPEG == TRUE){
+    for (i in seq_along(dir_file_names)){
+      # Compute the dimensions (height, width, channels) of the image
+      img_dim <- dim(readJPEG(dir_file_names[i]))
+      if (img_dim[1] != height | img_dim[2] != width){
+        img_to_resize [[i]] <- dir_file_names[i]
+      }
+      else{
+        next
+      }
+    }
+  }
+  
+  # Compute dimension using readbitmap package
+  else if (use_read.bitmap == TRUE){
+    for (i in seq_along(dir_file_names)){
+       # Compute the dimensions (height, width, channels) of the image
+      img_dim <- dim(read.bitmap(dir_file_names[i]))
+      if (img_dim[1] != height | img_dim[2] != width){
+        img_to_resize[[i]] <- dir_file_names[i]
+      }
+      else{
+        next
+      }
+    }
+  }
+  
+  # If neither package is selected, skip dimension computation
+  else{
+    return(NULL)
+  }
+    
+  # Return paths of images to resize
+  return(img_to_resize)
+}
+
+resize_imgs <- function(dir_file_names, height, width){
+  # ----------
+  # Resize images to the specified height and width
+  # ----------
+  
+  # Parameters
+  # ----------
+  # dir_file_names:  TYPE: character vector
+  #     DESCRIPTION: Vector of file paths pointing to the images.
+  # height:          TYPE: numeric
+  #     DESCRIPTION: Desired height for the resized images.
+  # width:           TYPE: numeric
+  #     DESCRIPTION: Desired width for the resized images.
+  # ----------
+  
+  # Returns
+  # ----------
+  # resized_imgs:    TYPE: list
+  #     DESCRIPTION: list containing the resized images.
+  # ----------
+  
+  # Initialize an empty list to store resized images
+  resized_imgs <- vector("list", length(dir_file_names))
+  
+  for (i in seq_along(dir_file_names)){
+    # Read the image
+    img <- readImage(dir_file_names[i])
+    
+    # Resize the image to the specified height and width and store it in resized_imgs
+    resized_imgs [[i]] <- resize(img, height, width)
+  }
+  
+  # Return the list of resized images
+  return(resized_imgs)
+}
+
+# Check whether it is better to compare dimensions of the images and then resize
+# only those that are not 250x250x3, or simply resize them directly
+ex_dir_imgs <- data$dir_img[1:1000]
+
+bench <- microbenchmark(
+  compare_img_dim_readJPEG = compare_img_dim(ex_dir_imgs, 250, 250,
+                                             use_readJPEG = TRUE),
+  compare_img_dim_readbitmap = compare_img_dim(ex_dir_imgs, 250, 250,
+                                               use_read.bitmap = TRUE),
+  resized_imgs = resize_imgs(ex_dir_imgs, 250, 250),
+  times = 20L
+)
+
+bench
+autoplot(bench)
+``` 
+
+![Benchmark of the running times between the image resizing functions](figures/inspection-2.pdf)
+
+Consequently, the dimensions of all images in the dataset are checked to ensure compliance with the $250\times250$ requirement.
+
+```{r,echo=TRUE, eval=FALSE, message=FALSE, warning=FALSE}
+comparison <- compare_img_dim(data$dir_img, 250, 250, use_readJPEG = TRUE)
+
+if (length(comparison) == 0){
+  "Dimension criteria are satisfied"
+} else{
+  "Dimension criteria are not satisfied"
+}
+```
+
+Because all images conform to the $250\times250$ dimension criterion, one can proceed with the analysis.
+
+\newpage
+
+#  Data Analysis and Data Visualization 
+
+Considering the size and the type of the dataset, the most appropriate analytical method was a CNN. To highlight 
+the challenges of working with big data, we applied two different approaches: the first was to adapt the dataset to 
+the available computational resources, and the second one was to use the images in their default format to show typical big data issues.
+Two models were developed based on the first approach.
+
+For the first model, the initial step was to resize the images and convert them to greyscale. Since the original images were $250\times250\times3$, we resized them to $64\times64$ and removed the RGB channels, resulting in $64\times64\times1$ images. This transformation is common practice, as it reduces computational requirements, especially because tensors can be created more quickly and stored in RAM during CNN training (more on this in the next section), while not leading to any significant loss in performance for this analysis. The model is relatively simple: it consists of three sequential blocks followed by five additional layers.
+Each block has three layers. The first performs the convolution, meaning that the input matrix “scans” the image. The second normalises the activation functions, and the third performs \textit{pooling}, which reduces the spatial dimensions of the feature maps through down-sampling. This block is repeated three times to allow the model to learn simple patterns first, using a smaller \textit{filter} size (i.e., the portion of the image scanned at each step) because the resolution is still relatively high. After pooling reduces the spatial dimensions in later blocks, more filters are required to learn increasingly complex patterns.
+
+After these three blocks, a flatten layer converts the resulting 2-dimensional pooled feature maps into a single long vector. This is followed by a repeating block of dropout and dense layers. The first dropout layer sets $50\%$ of the neurons to zero during training to prevent the model from relying too heavily on specific activations, thereby reducing overfitting and encouraging the learning of more generalisable features. The first dense layer (our first fully connected layer) models non-linear decision boundaries using the ReLU activation function and creates a high-level representation before classification. The second dropout layer again drops $50\%$ of the neurons, specifically within the classifier head, and the final dense layer serves as the output classifier, using \textit{softmax} as appropriate for multi-class, single-label classification.
+
+```{r, echo=TRUE, eval = FALSE, message=FALSE, warning=FALSE}
+model <- keras_model_sequential() |>
+  layer_conv_2d(filters = 32, kernel_size = c(3, 3),
+  activation = "relu", input_shape = input_shape) |>
+  layer_batch_normalization() |>
+  layer_max_pooling_2d(pool_size = c(2, 2)) |>
+
+  layer_conv_2d(filters = 64, kernel_size = c(3, 3), activation = "relu") |>
+  layer_batch_normalization() |>
+  layer_max_pooling_2d(pool_size = c(2, 2)) |>
+
+  layer_conv_2d(filters = 128, kernel_size = c(3, 3), activation = "relu") |>
+  layer_batch_normalization() |>
+  layer_max_pooling_2d(pool_size = c(2, 2)) |>
+
+  layer_flatten() |>
+  layer_dropout(rate = 0.5) |>
+  layer_dense(units = 256, activation = "relu") |>
+  layer_dropout(rate = 0.5) |>
+  layer_dense(units = num_classes, activation = "softmax")
+
+  # Training the model
+model |>
+  compile(
+    loss      = "categorical_crossentropy",
+    optimizer = optimizer_adam(learning_rate = 1e-4),
+    metrics   = c("accuracy")
+  )
+
+history <- model |>
+  fit(
+    x_train, y_train,
+    epochs          = 10,     # start small to test the pipeline
+    batch_size      = 64,     # can tune
+    validation_data = list(x_val, y_val)
+  )
+```
+
+For the second model, we used the hyperparameters `stride` and `padding`, and added a fourth block to the convolution–normalisation–pooling sequence, featuring an even higher number of filters. The `stride` determines how the filter moves across the image; here, it is set to $1$, meaning that the filter advances one pixel at a time. The `padding` controls the spatial dimensions of the output feature maps and ensures that the output size matches the desired dimensions. For this reason, we set `padding=same`.
+In addition, the number of epochs was increased from $10$ to $30$, the learning rate from $0.001$ to $0.01$, and the dropout rate was reduced from $0.5$ to $0.4$. Finally, the strong class imbalance was addressed by incorporating class weights during the training process.
+
+
+```{r, echo=TRUE, eval = FALSE, message=FALSE, warning=FALSE}
+model2 <- keras_model_sequential() |>
+  layer_conv_2d(filters = 32, kernel_size = c(3, 3),
+  strides = c(1,1), padding = "same",
+  activation = "relu", input_shape = input_shape) |>
+  layer_batch_normalization() |>
+  layer_max_pooling_2d(pool_size = c(2, 2)) |>
+
+  layer_conv_2d(filters = 64, kernel_size = c(3, 3),
+  strides = c(1,1), padding = "same",
+  activation = "relu") |>
+  layer_batch_normalization() |>
+  layer_max_pooling_2d(pool_size = c(2, 2)) |>
+
+  layer_conv_2d(filters = 128, kernel_size = c(3, 3),
+  strides = c(1,1), padding = "same",
+  activation = "relu") |>
+  layer_batch_normalization() |>
+  layer_max_pooling_2d(pool_size = c(2, 2)) |>
+
+  layer_conv_2d(filters = 256, kernel_size = c(3, 3),
+  strides = c(1,1), padding = "same",
+  activation = "relu") |>
+  layer_batch_normalization() |>
+  layer_max_pooling_2d(pool_size = c(2, 2)) |>
+
+  layer_flatten() |>
+  layer_dropout(rate = 0.4) |>
+  layer_dense(units = 256, activation = "relu") |>
+  layer_dropout(rate = 0.4) |>
+  layer_dense(units = num_classes, activation = "softmax")
+
+  # Training the model
+model2 |>
+  compile(
+    loss      = "categorical_crossentropy",
+    optimizer = optimizer_adam(learning_rate = 1e-3),
+    metrics   = c("accuracy")
+  )
+
+history2 <- model2 |>
+  fit(
+    x_train, y_train,
+    epochs          = 30,     # start small to test the pipeline
+    batch_size      = 64,     # can tune
+    validation_data = list(x_val, y_val),
+    class_weight    = class_weight
+  )
+```
+
+The third and final model is based on the second approach. Here, the images are used in their original format, i.e., $250\times250\times3$. The architecture follows the same logic as the model described above, with four convolutional blocks followed by dropout and dense layers. However, what differs substantially is the number of images used ($50,000$ instead of $171,374$) and the size of the tensors created during training, which cannot be stored in RAM.
+
+We decided to work on a subsample because the full set of original-size images was too computationally heavy to train for $10$ epochs within a reasonable runtime. To address the tensor-loading issue, we used the `image_data_generator()` function from the `keras3` package, which creates an object that generates batches of tensor image data. This approach allows tensors to remain on disk while retrieving batches small enough to fit in RAM during training. The CPU then processes each batch, after which it is written back to disk. This procedure repeats until training is complete.
+
+```{r, echo=TRUE, eval=FALSE, message=FALSE, warning=FALSE}
+
+# Creating the tensorflow dataset using paths and labels through a function
+make_image_dataset <- function(paths, labels, num_classes, batch_size,
+                               shuffle = FALSE, buffer_size = 1000L) {
+  
+  paths  <- as.character(paths)
+  labels <- as.integer(labels)
+  
+  ds <- tensor_slices_dataset(list(paths, labels)) |>
+    dataset_map(function(x, y) {
+      img <- tf$io$read_file(x)
+      
+      # More robust decode: if you know they are JPEGs use decode_jpeg,
+      img <- tf$io$decode_image(img, channels = 3L, expand_animations = FALSE)
+      
+      img <- tf$image$resize(img, size = as.integer(c(250L, 250L)))
+      img <- tf$cast(img, tf$float32) / 255
+      
+      y  <- tf$cast(y, tf$int32)
+      y_onehot <- tf$one_hot(y, depth = as.integer(num_classes))
+      
+      list(img, y_onehot)
+    })
+  
+  # This line tells TF to drop any element that raises an error in the map
+  ds <- ds$apply(tf$data$experimental$ignore_errors())
+  
+  if (shuffle) {
+    ds <- ds |> dataset_shuffle(buffer_size = buffer_size)
+  }
+  
+  ds |> dataset_batch(batch_size)
+}
+```
+
+To highlight the importance of resizing and greyscaling, it is worth noting that the running time of a single epoch ranged from $1$ minute to $1$ minute $25$ seconds for the first and second models, respectively, whereas for the third model it exceeded $8$ minutes. The third model therefore performs substantially worse in terms of runtime, even though it is trained on a smaller number of images. This is partly due to the more complex tensor-loading procedure, which likely contributes to the longer training times. In addition, the use of extra hyperparameters such as `stride` and `padding`, combined with the increase from three to four convolutional blocks, reasonably increases the computational cost.
+All running times were recorded on a desktop PC equipped with an AMD Ryzen 7 9700X 8-core processor (5.5 GHz), $32$ Gb of DDR5 RAM (6400 MT/s, lightly overclocked), and a 1 TB SN850x NVMe SSD.
+
+\newpage
+
+# Results and Discussion
+
+The metric used to evaluate these models is accuracy. Additionally, since the analysis is based on deep learning, it is important to consider the number of parameters used to fit the models. Variations in this value across models reflect how changes in hyperparameters or architecture impact the training process, for example, by affecting model complexity.
+
+For the first pipeline, the first model—which has no additional hyperparameters and consists of three convolutional blocks—uses $1,278,869$ parameters. This model achieves a test accuracy of $65.46\%$. However, this performance is not particularly strong, as the training history shows clear signs of overfitting. Specifically, the validation accuracy is approximately $2%$ higher than the training accuracy, and increasing the number of epochs does not appear to improve performance further.
+
+![Results of the First Model](figures/Model 1.png)
+
+We now turn to the second model. Introducing `stride` and `padding` increases the number of parameters, even though the number of images used for training remains the same; this model therefore has $1,443,989$ parameters. However, the main factor contributing to the improved performance of this model is the handling of class imbalance, which was addressed using inverse-frequency weights. This approach calculates the weight for each class by dividing the total number of samples by the product of the number of classes and the number of samples in each class. Below is the code snippet used to compute these weights.
+
+```{r, echo=TRUE, eval=FALSE, message=FALSE, warning=FALSE}
+# Addressing class imbalance
+# Fix for class imbalance through class weights
+tbl <- table(labels_factor)
+class_weight <- tbl
+class_weight <- sum(class_weight) / (length(class_weight) * class_weight)
+class_weight <- as.list(class_weight)
+```
+
+Regarding performance, the test accuracy is $71.91\%$, which is noticeably lower than the training accuracy of $84.67\%$ in the final epoch, and the loss function is minimized to $1.06$. Given that implementing this tuning does not require much additional time, the trade-off compared to the first pipeline is highly favorable. This model shows a slight sign of reasonable underfitting.
+
+![Results of the Second Model](figures/Model 2.png)
+
+Finally, we turn to the third and last model. This pipeline performs the worst in both accuracy and, particularly, runtime. It is important to note that for this model we are working with $50,000$ stock images, i.e., without resizing or greyscaling. The data split remains consistent with the previous models ($60/20/20$), resulting in $30,000$ images for training and $10,000$ each for validation and testing. The total number of parameters is $1,381,217$, which is comparable to the other two models, with the key difference that only a subsample is used here. The test accuracy is $66.24\%$, and the loss function reaches $1.06$. This model also uses the `stride` and `padding` hyperparameters, and an additional convolutional block was necessary due to the higher image resolution.
+
+The main limitation of this model is the runtime of a single epoch, which consistently exceeds $8$ minutes due to the large image size. As a result, the number of epochs was kept low ($10$) to keep training time reasonable, though increasing the number of epochs could improve performance. Consequently, a direct comparison with the previous models in terms of accuracy alone is inconclusive. There is a slight indication of underfitting, which supports the reliability of the model performance-wise, but given the longer training time and lower accuracy, adopting this model is not justified compared to the second model.
+
+![Results of the Third Model](figures/Model 3.png)
+
+\newpage
+
+# Scaling and Cloud Deployment 
+
+Our dataset consists of $171,374$ images, each originally stored as a $250\times250\times3$ RGB patch extracted from high-resolution slides. From a big data perspective, this setting corresponds to a “Big N” problem: we have a very large number of observations, moderately large image objects, and a non-trivial computational burden for preprocessing and CNN training. Our code and workflow are therefore explicitly designed along the big data pipeline discussed in the course (data preparation, storage, and analysis), with particular attention to volume, variety, and scalability.
+
+## Big Data Challenges: Volume, Variety, and Imbalance
+
+\textbf{Volume}. Loading $171,374$ full-resolution color images directly into \textit{R} as a single $4D$ tensor would quickly exhaust memory and slow down experimentation. We address this in two complementary ways. First, for our main model, we reduce per-image complexity by converting images to grayscale and resizing them from $250\times250\times3$ to $64\times64\times1$. This reduces the number of pixel values per image by roughly a factor of $45$ and substantially lowers both RAM usage and the number of floating-point operations in the CNN. Second, for experiments using full-resolution $250\times250\times3$ images, we avoid loading all images at once and instead use TensorFlow data pipelines that stream mini-batches directly from disk. This approach ensures robustness when the dataset is too large to fit into memory.
+
+\textbf{Variety}. The dataset contains $21$ classes with a highly imbalanced distribution, which is typical for medical imaging data. Our preprocessing pipeline separates structured and unstructured components: file paths and labels are stored in a tidy CSV file, while the images remain as unstructured files on disk. Cell types are then one-hot encoded into dummy variables for downstream modeling.
+
+## Choice and Justification of Big Data Tools
+
+We rely on packages that delegate heavy computation to optimized C/C++ and GPU backends, consistent with the course emphasis on high-performance libraries rather than pure R loops:
+
+- `EBImage` is used for image loading, grayscale conversion, and resizing. These vectorized operations are implemented in compiled code, which is substantially more efficient than manual R implementations when applied to tens of thousands of images.
+- `keras3`, `tensorflow`, and `tfdatasets` provide the deep learning backend. Convolutional layers, batch normalization, and optimization are executed in TensorFlow, with GPU acceleration available for scaling CNN training.
+- `fastDummies` is used to one-hot encode the 21 classes, leveraging optimized C code to avoid manual construction of dummy matrices.
+- `microbenchmark` is used to profile alternative implementations of preprocessing steps.
+- `here` ensures robust and portable path handling, which is important when moving the project between machines or environments.
+
+A specific optimization concerns image I/O. We compared two image-reading strategies using `microbenchmark`: reading with `jpeg::readJPEG` versus `readbitmap::read.bitmap`. Benchmarking on a subset of images showed that `readJPEG` was faster and more stable, which guided our choice. This illustrates how profiling tools inform evidence-based decisions between alternative big data tools.
+
+## Data Storage
+
+We adopt a hybrid storage strategy suited for a single-user, analysis-focused setting. Original images remain in the file system, metadata are stored in a CSV file (`dataset.csv`), and preprocessed images and labels are cached in R’s `.rds` format. This avoids the complexity of a database system while supporting efficient reuse of expensive preprocessing results.
+
+## Code Optimisation for Handling Large Data
+
+Our implementation tries to reduce complexity, avoids redundant computation, and reduces intermediate object storage:
+
+\begin{enumerate}
+\item	\textbf{One-time preprocessing with caching}. File paths and labels are stored once in `dataset.csv`. Image preprocessing (normalization, grayscale conversion, resizing to $64\times64$) is only performed if cached files (`images\_64x64\_gray.rds` and `labels.rds`) do not exist, avoiding repeated execution.
+\item	\textbf{Memory-aware tensor construction}. For the reduced-resolution model, images are stored as a list and then stacked into a single 4D tensor in one step using `abind()`, preventing repeated reallocation of large arrays.
+\item	\textbf{Streaming input pipelines for high-resolution images}. For the $250\times250\times3$ subsample, we construct `tf.data` pipelines via `tensor\_slices\_dataset()` and `dataset\_map()`. Images are decoded, resized, normalized, and one-hot encoded on the fly; only mini-batches are kept in memory. Shuffling and batching are handled at the dataset level, making memory usage primarily dependent on batch size.
+\item	\textbf{Benchmark-driven decisions}. Microbenchmark results for image reading (`jpeg::readJPEG` vs. `readbitmap::read.bitmap`) and selective vs. blanket resizing guide our optimizations, ensuring empirical performance drives choices rather than intuition.
+\end{enumerate}
+
+## Scalability of the Analysis
+Scalability is addressed along two dimensions: dataset size and model complexity.
+
+- \textbf{Number of images}: The streaming approach via `tfdatasets` is agnostic to total dataset size. Training time scales roughly linearly with observations, while peak memory usage is determined primarily by batch size. This allows the same code to handle the full dataset or larger datasets on suitable hardware. Reduced-resolution $64\times64$ images allow the entire dataset to fit into a single 4D tensor, enabling faster experimentation and model tuning.
+- \textbf{Model complexity}: Convolutional architectures include multiple blocks, batch normalization, dropout, and, for high-resolution models, a global average pooling layer to control parameters. Using `keras3`/`tensorflow` allows deeper architectures or transfer learning without changing the data pipeline, maintaining scalability as models grow in complexity.
+
+## Summary
+Our implementation addresses the main big data challenges of this medical imaging task by:
+\begin{enumerate}
+\item Reducing per-image complexity,
+\item Streaming data from disk when necessary,
+\item Leveraging optimized, GPU-enabled libraries, and
+\item Caching expensive preprocessing results.
+\end{enumerate}
+Explicit benchmarking (e.g., `jpeg::readJPEG` vs. `readbitmap::read.bitmap`) and profiling ensures that all choices are grounded in empirical performance, aligning with the big data methods discussed in the course.
+
+\newpage
+
+\begin{thebibliography}{99}
+
+\bibitem{Briggs2009}
+Briggs, C., Longair, I., Slavik, M., Thwaite, K., Mills, R., Thavaraja, V., Foster, A., Romanin, D., \& Machin, S. J. (2009). \textit{Can automated blood film analysis replace the manual differential? An evaluation of the CellaVision DM96 automated image analysis system}. International Journal of Laboratory Hematology, 31(1), 48–60. \url{https://doi.org/10.1111/j.1751-553x.2007.01002.x}
+
+\bibitem{Ferlay2024}
+Ferlay, J., Ervik, M., Lam, F., Laversanne, M., Colombet, M., Merly, L., Piñeros, M., Znaor, A., Soerjomataram, I., Bray, F., \& International Agency for Research on Cancer. (2024). \textit{Global Cancer Observatory: Cancer Today}. Global Cancer Observatory; International Agency for Research on Cancer. Retrieved November 13, 2025, from \url{https://gco.iarc.who.int/media/globocan/factsheets/cancers/36-leukaemia-fact-sheet.pdf}
+
+\bibitem{Matek2021a}
+Matek, C., Krappe, S., Münzenmayer, C., Haferlach, T., \& Marr, C. (2021a). \textit{An Expert-Annotated Dataset of Bone Marrow Cytology in Hematologic Malignancies [Dataset]}. In The Cancer Imaging Archive. \url{https://doi.org/10.7937/tcia.axh3-t579}
+
+\bibitem{Matek2021b}
+Matek, C., Krappe, S., Münzenmayer, C., Haferlach, T., \& Marr, C. (2021b). \textit{Highly accurate differentiation of bone marrow cell morphologies using deep neural networks on a large image data set}. Blood, 138(20), 1917–1927. \url{https://doi.org/10.1182/blood.2020010568}
+
+\bibitem{MerriamWebster}
+Merriam-Webster. (n.d.). \textit{Cytomorphology}. In Merriam-Webster Dictionary. Retrieved November 13, 2025, from \url{https://www.merriam-webster.com/medical/cytomorphology}
+
+\bibitem{Milvus}
+Milvus. (n.d.). \textit{What is the role of scaling in image data augmentation?} Retrieved November 27, 2025, from \url{https://milvus.io/ai-quick-reference/what-is-the-role-of-scaling-in-image-data-augmentation}
+
+\bibitem{NCIbone}
+National Cancer Institute. (n.d.-a). \textit{NCI Dictionary of Cancer Terms}. Cancer.gov. Retrieved November 13, 2025, from \url{https://www.cancer.gov/publications/dictionaries/cancer-terms/def/bone-marrow}
+
+\bibitem{NCIstem}
+National Cancer Institute. (n.d.-b). \textit{NCI Dictionary of Cancer Terms: Hematopoietic stem cell}. Cancer.gov. Retrieved November 13, 2025, from \url{https://www.cancer.gov/publications/dictionaries/cancer-terms/def/hematopoietic-stem-cell}
+
+\bibitem{NIDDK}
+National Institute of Diabetes and Digestive and Kidney Diseases. (n.d.). \textit{Hematologic Diseases - Research - NIDDK}. \url{https://www.niddk.nih.gov/about-niddk/research-areas/hematologic-diseases}
+
+\end{thebibliography}
+
+\newpage
+
+\section*{Declaration of aids}
+
+- **Chat GPT (OpenAI, GPT-5.2)**: used for support with language refinement, clarification of conceptual questions, and writing code.
+

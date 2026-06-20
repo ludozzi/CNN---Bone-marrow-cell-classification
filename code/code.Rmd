@@ -1,0 +1,743 @@
+---
+title: "Project Code"
+subtitle: "Big Data Analytics, Group Examination: Team 5"
+author:
+- Vincent Ackermann (18-605-162)
+- Eren Celik (20-608-030)
+- Mike Nilges (19-606-169)
+- Ludovico Sbarra (22-607-766)
+
+output: 
+  pdf_document:
+    latex_engine: xelatex # Install this latex engine using tinytex::tlmgr_install("collection-xetex")
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+knitr::opts_knit$set(root.dir = normalizePath(".."))
+set.seed(123)
+```
+
+# CODE USED FOR THE ANALYSIS
+
+## INSTALLATION OF PACKAGES
+
+Since we are working with a .Rmd file, we need to install the packages directly in the terminal to avoid problems 
+when knitting the document as a .pdf file, such as the installation of the packages every time one knits. The packages we will
+use are keras, EBImage, stringr, tidyverse, fastDummies, jpeg, microbenchmark, readbitmap and dplyr.
+
+Since we need to use the package BiocManager to install EBImage, it is recommended to double-check the installation of the first
+package and then proceed with the installation of the second one.
+
+```
+```{r load_packages, message=FALSE, warning=FALSE}
+library(keras3)
+library(tensorflow)
+py_require("tensorflow")
+library(tfdatasets)
+library(EBImage)
+library(BiocManager)
+library(stringr)
+library(tidyverse)
+library(fastDummies)
+library(jpeg)
+library(microbenchmark)
+library(readbitmap)
+library(stringr)
+library(here)
+```
+
+
+## PRELIMINARY WORK AND DATA PREPARATION
+
+```{r preliminary_work, message=FALSE, warning=FALSE}
+# Import the csv containing the abbreviations of the cells
+abb <- read.csv("archive/abbreviations.csv")
+
+# Generate a list of names of all leaf folders
+dir_list <- list.dirs(getwd())
+leafdir_list <- dir_list[sapply(dir_list,
+                                function(x) length(list.dirs(x, recursive = FALSE)) == 0)]
+
+# Collect all image file paths from leaf directories
+all_files <- unlist(
+  lapply(
+    leafdir_list,
+    function(x) list.files(x, pattern = "\\.(jpg|jpeg)$", full.names = TRUE)
+  )
+)
+
+# Create dataframe
+data <- data.frame(
+  img = basename(all_files),
+  dir_img = all_files,
+  stringsAsFactors = FALSE
+)
+
+# Split all file names on "_" to separate the cell class from the picture number.
+# Example: "PMO_09001.jpg" -> "PMO" and "09001.jpg".
+data[c("abbreviation", "rest")] <- str_split_fixed(data$img, "_", n = 2)
+
+# Rearrange columns and exclude "rest", keeping only the cell class,
+# file name, and directory columns
+data <- data[c("abbreviation", "img", "dir_img")]
+
+# One-hot encode "abbreviation" 
+data <- dummy_cols(data,
+                   select_columns = "abbreviation",
+                   omit_colname_prefix = TRUE)
+
+# Check that the column wise sum for dummy variables always gives one
+data <- data |>
+  mutate(sum_of_rows = rowSums(across(4:last_col())))
+
+print(paste("All rows sum up to 1:", all(data$sum_of_rows == 1)))
+
+# Check the number of rows (observations) and number of columns
+cat("Nr. of obs. = ", nrow(data), "\nNr. of cols. = ", ncol(data))
+
+# Remove all variables except the dataframe used for the analysis
+rm(list = setdiff(ls(), c("data")))
+
+# Save the dataframe to a CSV file
+write.csv(data, "dataset.csv", row.names = FALSE)
+```
+
+## IMAGES PREPROCESSING
+
+To "feed" the neural network properly, we need to preprocess the images. First, we check the dimension of the first image and 
+we verify that all the images have the same dimensions and if it is more convenient to compare them and decide which ones should be 
+resized or resizing directly.
+
+```{r inspection, message=FALSE, warning=FALSE}
+# Create two functions:
+# 1. Check image dimensions using the "readJPEG" or "readbitmap" package
+# 2. Directly resize images to 250x250
+#
+# The goal is to determine which approach is faster.
+# We aim to keep all images at 250x250, so we want to see whether it's more efficient
+# to filter out images with incorrect dimensions (either using readJPEG or readbitmap)
+# or simply resize all images. Measure performance using microbenchmark.
+
+compare_img_dim <- function(dir_file_names, height, width,
+                            use_readJPEG = FALSE, use_read.bitmap = FALSE){
+  # ----------
+  # Compare image dimensions using functions jpeg::readJPEG or readbitmap::read.bitmap.
+  # This function reads each image file and computes its dimensions 
+  # (height, width, and number of channels). If an image does not match 
+  # the user-specified height or width, its file path is returned in a list.
+  # ----------
+  # Parameters
+  # ----------
+  # dir_file_names: TYPE: character vector
+  #     DESCRIPTION: Vector of file paths pointing to the images.
+  # height:         TYPE: numeric
+  #     DESCRIPTION: Desired height for the resized images.
+  # width:          TYPE: numeric
+  #     DESCRIPTION: Desired width for the resized images.
+  # use_readJPEG:   TYPE: logical
+  #     DESCRIPTION: If TRUE, use the readJPEG package to compute dimensions.
+  #                  Default is FALSE.
+  # use_read.bitmap: TYPE: logical
+  #     DESCRIPTION: If TRUE, use the readbitmap package to compute dimensions.
+  #                  Default is FALSE.
+  # ----------
+  # Returns
+  # ----------
+  # img_to_resize:  TYPE: list
+  #     DESCRIPTION: List containing the file paths of images that need resizing.
+  # ----------
+  
+  # Data frame to store image file paths along with their height,
+  # width, and number of channels
+  img_to_resize <- vector("list", 0)
+  
+  # Compute image dimensions using the readJPEG package and
+  # save only those with height or width different the ones preferred by the user
+  if (use_readJPEG == TRUE){
+    for (i in seq_along(dir_file_names)){
+      # Compute the dimensions (height, width, channels) of the image
+      img_dim <- dim(readJPEG(dir_file_names[i]))
+      if (img_dim[1] != height | img_dim[2] != width){
+        img_to_resize [[i]] <- dir_file_names[i]
+      }
+      else{
+        next
+      }
+    }
+  }
+  
+  # Compute dimension using readbitmap package
+  else if (use_read.bitmap == TRUE){
+    for (i in seq_along(dir_file_names)){
+       # Compute the dimensions (height, width, channels) of the image
+      img_dim <- dim(read.bitmap(dir_file_names[i]))
+      if (img_dim[1] != height | img_dim[2] != width){
+        img_to_resize[[i]] <- dir_file_names[i]
+      }
+      else{
+        next
+      }
+    }
+  }
+  
+  # If neither package is selected, skip dimension computation
+  else{
+    return(NULL)
+  }
+    
+  # Return paths of images to resize
+  return(img_to_resize)
+}
+
+resize_imgs <- function(dir_file_names, height, width){
+  # ----------
+  # Resize images to the specified height and width
+  # ----------
+  
+  # Parameters
+  # ----------
+  # dir_file_names:  TYPE: character vector
+  #     DESCRIPTION: Vector of file paths pointing to the images.
+  # height:          TYPE: numeric
+  #     DESCRIPTION: Desired height for the resized images.
+  # width:           TYPE: numeric
+  #     DESCRIPTION: Desired width for the resized images.
+  # ----------
+  
+  # Returns
+  # ----------
+  # resized_imgs:    TYPE: list
+  #     DESCRIPTION: list containing the resized images.
+  # ----------
+  
+  # Initialize an empty list to store resized images
+  resized_imgs <- vector("list", length(dir_file_names))
+  
+  for (i in seq_along(dir_file_names)){
+    # Read the image
+    img <- readImage(dir_file_names[i])
+    
+    # Resize the image to the specified height and width and store it in resized_imgs
+    resized_imgs [[i]] <- resize(img, height, width)
+  }
+  
+  # Return the list of resized images
+  return(resized_imgs)
+}
+
+# Check whether it is better to compare dimensions of the images and then resize
+# only those that are not 250x250x3, or simply resize them directly
+ex_dir_imgs <- data$dir_img[1:1000]
+
+bench <- microbenchmark(
+  compare_img_dim_readJPEG = compare_img_dim(ex_dir_imgs, 250, 250,
+                                             use_readJPEG = TRUE),
+  compare_img_dim_readbitmap = compare_img_dim(ex_dir_imgs, 250, 250,
+                                               use_read.bitmap = TRUE),
+  resized_imgs = resize_imgs(ex_dir_imgs, 250, 250),
+  times = 20L
+)
+
+bench
+autoplot(bench)
+
+comparison <- compare_img_dim(data$dir_img, 250, 250, use_readJPEG = TRUE)
+
+if (length(comparison) == 0){
+  "Dimension criteria are satisfied"
+} else{
+  "Dimension criteria are not satisfied"
+}
+```
+
+From this output, we can see that the images have dimensions 250x250 and 3 color channels (RGB). As it is common practice when doing
+deep learning with images, we will perform three changes to the images, which are normalising, gray-scaling and resizing.
+This redcues the complexity of the model and the computational power required. For the next chunk, we use the function "process image"
+to perform these three operations. To apply the changes to all the images, we use a loop that applies the changes only if the
+preprocessed files do not already exist. This is essential to run the code efficiently, faster, and to perform the knit operation smoothly.
+
+```{r image_preprocessing, message=FALSE, warning=FALSE}
+# Rescaling to target size
+img_width  <- 64
+img_height <- 64
+
+# The function that normalizes, converts to grayscale, resizes 
+ process_image <- function(path) {
+  img <- readImage(path)          # already normalized
+  img <- channel(img, "gray")     # grayscale
+  img <- resize(img, 64, 64)
+  img <- array(img, dim = c(dim(img), 1)) # Adding a channel dimension so array is 64×64×1 (improtant later for keras since we need 3D tensors)
+
+  return(img)
+}
+
+# Apply to full dataset
+if (!file.exists("images_64x64_gray.rds") || !file.exists("labels.rds")) {
+  # Full preprocessing happens ONLY if files are missing
+  data <- read.csv("dataset.csv")
+
+  imgs   <- lapply(data$dir_img, process_image)
+  labels <- data$abbreviation
+
+  saveRDS(imgs,   "images_64x64_gray.rds")
+  saveRDS(labels, "labels.rds")
+} 
+```
+
+## CREATING THE FIRST NEURAL NETWORK 
+### A basic model on the full dataset with resized and grayscaled images
+The package keras requires the use of tensors, which are multi-dimensional arrays. Therefore, we need to convert our list of images
+to 4D tensors.
+
+```{r create_nn, message=FALSE, warning=FALSE}
+# Stacking the images as [height, width, channel, samples]
+imgs <- readRDS(here("images_64x64_gray.rds"))
+labels <- readRDS(here("labels.rds"))
+x <- abind(imgs, along = 4)
+
+# Reordering to [samples, height, width, channel]
+x <- aperm(x, c(4, 1, 2, 3))
+dim(x)
+```
+
+In this chunk we perform the splitting of the data into training, validation and test sets.
+
+```{r split, message=FALSE, warning=FALSE}
+# Formatting the labels as factors and checking the class distribution
+labels_factor <- as.factor(labels)
+table(labels_factor)
+
+# One-hot encode for keras
+class_indices <- as.integer(labels_factor) - 1L
+num_classes <- length(levels(labels_factor))
+num_classes
+
+y <- to_categorical(class_indices, num_classes = num_classes)
+dim(y)
+
+# Shuffling and splitting the data into train (60%), val (20%), test (20%)
+n <- dim(x)[1]
+idx <- sample.int(n)
+
+train_end <- floor(0.6 * n)
+val_end   <- floor(0.8 * n)
+
+# Creating the indices for each split
+idx_train <- idx[1:train_end]
+idx_val   <- idx[(train_end + 1):val_end]
+idx_test  <- idx[(val_end + 1):n]
+
+# Creating the splits
+x_train <- x[idx_train, , , , drop = FALSE]
+y_train <- y[idx_train, , drop = FALSE]
+
+x_val   <- x[idx_val, , , , drop = FALSE]
+y_val   <- y[idx_val, , drop = FALSE]
+
+x_test  <- x[idx_test, , , , drop = FALSE]
+y_test  <- y[idx_test, , drop = FALSE]
+
+dim(x_train); dim(x_val); dim(x_test)
+dim(y_train); dim(y_val); dim(y_test)
+
+### Model creation
+# Infer image dimensions from x
+img_height <- dim(x)[2]
+img_width  <- dim(x)[3]
+channels   <- dim(x)[4]
+
+input_shape <- c(img_height, img_width, channels)
+```
+
+This is the first model. It is an easy pipeline to test whether the preprocessing and the tensors work, and to
+have a first benchmark of the performance. So, there are no special hyperparameters or class weights,
+and the **epochs** are set to 10.
+
+```{r model1,  message=FALSE, warning=FALSE}
+model <- keras_model_sequential() |>
+  layer_conv_2d(filters = 32, kernel_size = c(3, 3), activation = "relu", input_shape = input_shape) |>
+  layer_batch_normalization() |>
+  layer_max_pooling_2d(pool_size = c(2, 2)) |>
+
+  layer_conv_2d(filters = 64, kernel_size = c(3, 3), activation = "relu") |>
+  layer_batch_normalization() |>
+  layer_max_pooling_2d(pool_size = c(2, 2)) |>
+
+  layer_conv_2d(filters = 128, kernel_size = c(3, 3), activation = "relu") |>
+  layer_batch_normalization() |>
+  layer_max_pooling_2d(pool_size = c(2, 2)) |>
+
+  layer_flatten() |>
+  layer_dropout(rate = 0.5) |>
+  layer_dense(units = 256, activation = "relu") |>
+  layer_dropout(rate = 0.5) |>
+  layer_dense(units = num_classes, activation = "softmax")
+
+summary(model)
+
+# Training the model
+model |>
+  compile(
+    loss      = "categorical_crossentropy",
+    optimizer = optimizer_adam(learning_rate = 1e-4),
+    metrics   = c("accuracy")
+  )
+
+history <- model |>
+  fit(
+    x_train, y_train,
+    epochs          = 10,     # start small to test the pipeline
+    batch_size      = 64,     # can tune
+    validation_data = list(x_val, y_val)
+  )
+
+# Plot history
+plot(history)
+
+# Evaluation using the test set
+scores <- model |>
+  evaluate(x_test, y_test)
+
+# Printing the scores
+print(scores)
+
+# Computing the probabilities of classification
+y_pred_prob <- model |>
+  predict(x_test)
+
+# Class indices (0-based)
+y_pred_class <- apply(y_pred_prob, 1, which.max) - 1L
+y_true_class <- apply(y_test,       1, which.max) - 1L
+
+# Back to factor labels using original levels
+levels_vec <- levels(labels_factor)
+
+y_pred_labels <- factor(levels_vec[y_pred_class + 1], levels = levels_vec)
+y_true_labels <- factor(levels_vec[y_true_class + 1], levels = levels_vec)
+
+# Confusion matrix
+conf_mat <- table(Predicted = y_pred_labels, True = y_true_labels)
+conf_mat[1:min(10, nrow(conf_mat)), 1:min(10, ncol(conf_mat))] 
+```
+
+## A more sophisticated model: addressing class imbalance and new hyperparameters
+Now, we create a second model that addresses the class imbalance problem by using class weights during the 
+training of the model and implements new hyperparamters such as **stride** and **padding**.
+
+```{r model2,  message=FALSE, warning=FALSE}
+# Addressing class imbalance
+# Fix for class imbalance through class weights
+tbl <- table(labels_factor)
+class_weight <- tbl
+class_weight <- sum(class_weight) / (length(class_weight) * class_weight)
+class_weight <- as.list(class_weight)
+
+# Defining the second model with new hyperparameters
+model2 <- keras_model_sequential() |>
+  layer_conv_2d(filters = 32, kernel_size = c(3, 3),
+  strides = c(1,1), padding = "same",
+  activation = "relu", input_shape = input_shape) |>
+  layer_batch_normalization() |>
+  layer_max_pooling_2d(pool_size = c(2, 2)) |>
+
+  layer_conv_2d(filters = 64, kernel_size = c(3, 3),
+  strides = c(1,1), padding = "same",
+  activation = "relu") |>
+  layer_batch_normalization() |>
+  layer_max_pooling_2d(pool_size = c(2, 2)) |>
+
+  layer_conv_2d(filters = 128, kernel_size = c(3, 3),
+  strides = c(1,1), padding = "same",
+  activation = "relu") |>
+  layer_batch_normalization() |>
+  layer_max_pooling_2d(pool_size = c(2, 2)) |>
+
+  layer_conv_2d(filters = 256, kernel_size = c(3, 3),
+  strides = c(1,1), padding = "same",
+  activation = "relu") |>
+  layer_batch_normalization() |>
+  layer_max_pooling_2d(pool_size = c(2, 2)) |>
+
+  layer_flatten() |>
+  layer_dropout(rate = 0.4) |>
+  layer_dense(units = 256, activation = "relu") |>
+  layer_dropout(rate = 0.4) |>
+  layer_dense(units = num_classes, activation = "softmax")
+
+summary(model2)
+
+# Training the model
+model2 |>
+  compile(
+    loss      = "categorical_crossentropy",
+    optimizer = optimizer_adam(learning_rate = 1e-3),
+    metrics   = c("accuracy")
+  )
+
+history2 <- model2 |>
+  fit(
+    x_train, y_train,
+    epochs          = 30,     # start small to test the pipeline
+    batch_size      = 64,     # can tune
+    validation_data = list(x_val, y_val),
+    class_weight    = class_weight
+  )
+
+# Plot history
+plot(history2)
+
+# Evaluation using the test set
+scores2 <- model2 |>
+  evaluate(x_test, y_test)
+
+# Printing the scores
+print(scores2)
+
+# Computing the probabilities of classification
+y_pred_prob_2 <- model2 |>
+  predict(x_test)
+
+# Class indices (0-based)
+y_pred_class_2 <- apply(y_pred_prob_2, 1, which.max) - 1L
+y_true_class_2 <- apply(y_test,       1, which.max) - 1L
+
+# Back to factor labels using original levels
+levels_vec <- levels(labels_factor)
+
+y_pred_labels_2 <- factor(levels_vec[y_pred_class_2 + 1], levels = levels_vec)
+y_true_labels_2 <- factor(levels_vec[y_true_class_2 + 1], levels = levels_vec)
+
+# Confusion matrix
+conf_mat_2 <- table(Predicted = y_pred_labels_2, True = y_true_labels_2)
+conf_mat_2[1:min(10, nrow(conf_mat_2)), 1:min(10, ncol(conf_mat_2))] 
+```
+
+
+### Models on subsample without resizing and grayscaling
+In this section, we train a second model on a subsample of 50,000 stock images, i.e. no resized and greyscaled images. This is done to verify
+if the preprocessing step is actually reducing the performance of the model and to understand the running time of such a model. Hence, this model 
+will use the original images with size 250x250x3, and needs therefore a different data generator and model architecture. The goal is to keep the tensors 
+on disk and increase the sequential blocks of the model to be able to capture more complex features of the images. 
+
+```{r setup model3,  message=FALSE, warning=FALSE}
+
+# Defining subsample size
+data <- read.csv("dataset.csv")
+n_total <- nrow(data)
+n_sub   <- 50000L
+
+# Sample 50k indices from the full set
+idx_sub   <- sample.int(n_total, n_sub)
+data_sub  <- data[idx_sub, ]
+
+# We keep only the columns we need for the generators
+data_sub <- data_sub[, c("dir_img", "abbreviation")]
+data_sub$abbreviation <- as.factor(data_sub$abbreviation)
+
+# Labels
+labels <- data_sub$abbreviation
+labels_factor <- as.factor(labels)
+
+# Classes
+class_levels <- levels(labels_factor)
+num_classes  <- length(class_levels)
+class_levels
+num_classes
+
+# Splitting the subsample into train/val/test (60/20/20)
+n_train <- 30000L
+n_val   <- 10000L
+n_test  <- 10000L
+
+perm <- sample.int(n_sub)
+
+# Indices for the sub splits
+idx_train_sub <- perm[1:n_train]
+idx_val_sub <- perm[(n_train + 1):(n_train + n_val)]
+idx_test_sub <- perm[(n_train + n_val + 1):n_sub]
+
+# Creating the splits themeselves
+train_sub <- data_sub[idx_train_sub , ]
+val_sub <- data_sub[idx_val_sub, ]
+test_sub <- data_sub[idx_test_sub, ]
+
+# Creating the paths
+paths_train  <- train_sub$dir_img
+labels_train <- as.integer(train_sub$abbreviation) - 1L  # 0..(num_classes-1)
+
+paths_val  <- val_sub$dir_img
+labels_val <- as.integer(val_sub$abbreviation) - 1L
+
+paths_test  <- test_sub$dir_img
+labels_test <- as.integer(test_sub$abbreviation) - 1L
+
+# Creating the tensorflow dataset using paths and labels through a function
+make_image_dataset <- function(paths, labels, num_classes, batch_size,
+                               shuffle = FALSE, buffer_size = 1000L) {
+  
+  paths  <- as.character(paths)
+  labels <- as.integer(labels)
+  
+  ds <- tensor_slices_dataset(list(paths, labels)) |>
+    dataset_map(function(x, y) {
+      img <- tf$io$read_file(x)
+      
+      # More robust decode: if you know they are JPEGs use decode_jpeg,
+      img <- tf$io$decode_image(img, channels = 3L, expand_animations = FALSE)
+      
+      img <- tf$image$resize(img, size = as.integer(c(250L, 250L)))
+      img <- tf$cast(img, tf$float32) / 255
+      
+      y  <- tf$cast(y, tf$int32)
+      y_onehot <- tf$one_hot(y, depth = as.integer(num_classes))
+      
+      list(img, y_onehot)
+    })
+  
+  # This line tells TF to drop any element that raises an error in the map
+  ds <- ds$apply(tf$data$experimental$ignore_errors())
+  
+  if (shuffle) {
+    ds <- ds |> dataset_shuffle(buffer_size = buffer_size)
+  }
+  
+  ds |> dataset_batch(batch_size)
+}
+
+batch_size <- 64L
+
+train_ds <- make_image_dataset(
+  paths_train, labels_train,
+  num_classes = num_classes,
+  batch_size  = batch_size,
+  shuffle     = TRUE
+)
+
+val_ds <- make_image_dataset(
+  paths_val, labels_val,
+  num_classes = num_classes,
+  batch_size  = batch_size,
+  shuffle     = FALSE
+)
+
+test_ds <- make_image_dataset(
+  paths_test, labels_test,
+  num_classes = num_classes,
+  batch_size  = batch_size,
+  shuffle     = FALSE
+)
+```
+
+The creation of this model is more complicated as we are working with larger images 250x250x3 and therefore we need a deeper model.
+Therefore, we increase the number of convolutional layers and filters per layer and use Global Average Pooling to reduce the number
+of parameters. 
+
+```{r}
+# Define input shape for the "sub" model 
+input_shape_sub <- c(250L, 250L, 3L)
+
+# Input layer
+inputs_sub <- layer_input(shape = input_shape_sub)
+
+outputs_sub <- inputs_sub |>
+  # Block 1
+  layer_conv_2d(filters = 32, kernel_size = c(3, 3),
+                strides = 1, padding = "same",
+                use_bias = FALSE) |>
+  layer_batch_normalization() |>
+  layer_activation("relu") |>
+  layer_max_pooling_2d(pool_size = c(2, 2)) |>
+  
+  # Block 2
+  layer_conv_2d(filters = 64, kernel_size = c(3, 3),
+                strides = 1, padding = "same",
+                use_bias = FALSE) |>
+  layer_batch_normalization() |>
+  layer_activation("relu") |>
+  layer_max_pooling_2d(pool_size = c(2, 2)) |>
+  
+  # Block 3
+  layer_conv_2d(filters = 128, kernel_size = c(3, 3),
+                strides = 1, padding = "same",
+                use_bias = FALSE) |>
+  layer_batch_normalization() |>
+  layer_activation("relu") |>
+  layer_max_pooling_2d(pool_size = c(2, 2)) |>
+  
+  # Block 4
+  layer_conv_2d(filters = 256, kernel_size = c(3, 3),
+                strides = 1, padding = "same",
+                use_bias = FALSE) |>
+  layer_batch_normalization() |>
+  layer_activation("relu") |>
+  layer_max_pooling_2d(pool_size = c(2, 2)) |>
+  
+  # Replacing flatten() with GAP (much fewer parameters)
+  layer_global_average_pooling_2d() |>
+  
+  # Dense classifier
+  layer_dense(units = 256, activation = "relu") |>
+  layer_dropout(rate = 0.5) |>
+  layer_dense(units = num_classes, activation = "softmax")
+
+# Build final model object
+model_sub <- keras_model(inputs = inputs_sub, outputs = outputs_sub)
+
+# Fitting
+model_sub |> compile(
+  optimizer = "adam",
+  loss      = "categorical_crossentropy",
+  metrics   = "accuracy",
+)
+
+history_sub <- model_sub |> fit(
+  train_ds,
+  epochs          = 10,
+  validation_data = val_ds
+) 
+
+summary(model_sub)
+
+plot(history_sub)
+
+# Evaluation on test set
+scores_sub <- model_sub |>
+  evaluate(test_ds)
+
+print(scores_sub)
+
+# Predictions on test set
+y_pred_prob <- model_sub |>
+  predict(test_ds)   # matrix: [n_test, num_classes]
+
+# Extract true labels from test_ds
+iter <- as_iterator(test_ds)
+
+y_true_mat <- NULL # one-hot encodings
+repeat {
+  batch <- iter_next(iter)
+  if (is.null(batch)) break
+  y_batch <- batch[[2]]           # second element of (x, y)
+  y_true_mat <- rbind(y_true_mat, as.array(y_batch))
+}
+
+# Predicted class indices
+y_pred_class_sub <- apply(y_pred_prob, 1, which.max) - 1L
+
+# rue class indices
+y_true_class_sub <- apply(y_true_mat, 1, which.max) - 1L
+
+## Map indices back to factor labels 
+
+levels_vec <- levels(labels_factor)   # or replace with your class_names vector
+
+y_pred_labels_sub <- factor(levels_vec[y_pred_class_sub + 1L], levels = levels_vec)
+y_true_labels_sub <- factor(levels_vec[y_true_class_sub + 1L], levels = levels_vec)
+
+## Confusion matrix 
+conf_mat <- table(Predicted = y_pred_labels_sub, True = y_true_labels_sub)
+
+# print full matrix, or just top-left corner if many classes
+conf_mat[1:min(10, nrow(conf_mat)), 1:min(10, ncol(conf_mat))]
+```

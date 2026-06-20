@@ -1,0 +1,6 @@
+# Ignore data files
+archive/
+.DS_Store
+images_64x64_gray.rds
+labels.rds
+dataset.csv
